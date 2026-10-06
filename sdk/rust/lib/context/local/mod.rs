@@ -88,6 +88,7 @@ struct LocalContextInner {
     metrics_lookup: metrics_lookup::MetricsLookup,
     pub(crate) metrics_registry_names: Vec<String>,
     patch_staging: PatchStaging,
+    registry_proxy: Option<String>,
 }
 
 /// Fluent builder for [`LocalContext`]. Construct via [`LocalContext::builder`].
@@ -105,6 +106,7 @@ pub struct LocalContextBuilder {
     config: GlobalConfigPatch,
     config_path: Option<PathBuf>,
     managed_config_path: Option<PathBuf>,
+    registry_proxy: Option<String>,
 }
 
 struct MigrationLock {
@@ -138,6 +140,15 @@ impl LocalContext {
         selection_source: ContextSelectionSource,
         profile: Option<String>,
     ) -> Self {
+        Self::from_backend_config_with_proxy(config, selection_source, profile, None)
+    }
+
+    fn from_backend_config_with_proxy(
+        config: BackendConfig,
+        selection_source: ContextSelectionSource,
+        profile: Option<String>,
+        registry_proxy: Option<String>,
+    ) -> Self {
         let mut metrics_registry_names = vec![config.resolved_config().metrics_registry_shm_name()];
         if let Some(legacy) = &config.legacy_metrics_registry
             && !metrics_registry_names.contains(legacy)
@@ -156,6 +167,7 @@ impl LocalContext {
                 metrics_lookup: metrics_lookup::MetricsLookup::default(),
                 metrics_registry_names,
                 patch_staging,
+                registry_proxy,
             }),
         }
     }
@@ -221,14 +233,17 @@ impl LocalContext {
         hostname: &str,
         options: RegistryOptions,
     ) -> MicrosandboxResult<RegistryConfig> {
-        self.inner
+        let mut config = self
+            .inner
             .config
             .registry_layers(hostname)
             .options(RegistrySettingsPatch::from_options(options))
             .build()
             .into_config()
             .resolve(hostname, self.config())
-            .await
+            .await?;
+        config.proxy.clone_from(&self.inner.registry_proxy);
+        Ok(config)
     }
 
     /// Clone the backend-owned config handle for APIs that need to return the
@@ -519,6 +534,18 @@ impl LocalContextBuilder {
         self
     }
 
+    /// Send this backend's image pulls through a proxy.
+    ///
+    /// The URL may carry credentials (`http://user:token@127.0.0.1:3128`). It applies to every
+    /// registry client the backend builds (`create`, snapshot restore) and is returned by
+    /// [`LocalContext::registry_config`] for callers that build their own `Registry`, and replaces the process environment
+    /// for those requests, so nothing needs to export `HTTPS_PROXY`. It lives in memory only:
+    /// it is never read from or written to `config.json`.
+    pub fn registry_proxy(mut self, url: impl Into<String>) -> Self {
+        self.registry_proxy = Some(url.into());
+        self
+    }
+
     /// Override the default SSH inactivity timeout in seconds.
     ///
     /// Pass `0` to disable the timeout.
@@ -580,10 +607,11 @@ impl LocalContextBuilder {
             .prepare_for_local_backend(self.config)?;
         config.require_backend(ContextKind::Local, None)?;
 
-        Ok(LocalContext::from_backend_config(
+        Ok(LocalContext::from_backend_config_with_proxy(
             config,
             ContextSelectionSource::Programmatic,
             None,
+            self.registry_proxy,
         ))
     }
 }
@@ -874,6 +902,41 @@ mod tests {
             ContextSelectionSource::Programmatic,
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn registry_config_carries_the_builders_proxy_and_the_default_has_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.json");
+        let without = LocalContext::builder()
+            .config_path(&config)
+            .home(tmp.path())
+            .build()
+            .unwrap();
+        let resolved = without
+            .registry_config("registry.example", RegistryOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(resolved.proxy, None);
+
+        let with = LocalContext::builder()
+            .config_path(&config)
+            .home(tmp.path())
+            .registry_proxy("http://puddle:tok@127.0.0.1:3128")
+            .build()
+            .unwrap();
+        let resolved = with
+            .registry_config("registry.example", RegistryOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved.proxy.as_deref(),
+            Some("http://puddle:tok@127.0.0.1:3128")
+        );
+        assert!(
+            !config.exists(),
+            "the proxy is in memory only, never written to config.json"
+        );
     }
 
     #[tokio::test]

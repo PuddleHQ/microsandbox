@@ -4305,6 +4305,7 @@ dependencies = [
  "oci-spec",
  "rand 0.10.4",
  "rcgen",
+ "reqwest",
  "rustls-pki-types",
  "scc",
  "scopeguard",
