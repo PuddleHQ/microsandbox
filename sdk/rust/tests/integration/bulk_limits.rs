@@ -18,8 +18,9 @@ use tokio::time::{sleep, timeout};
 // Constants
 //--------------------------------------------------------------------------------------------------
 
-/// Raw bulk operations one agent client may hold open at once.
-const PER_CLIENT_BULK_LIMIT: usize = 64;
+/// Raw bulk operations one agent client may hold open at once: the shared protocol limit, which
+/// the relay and agentd both enforce.
+const PER_CLIENT_BULK_LIMIT: usize = microsandbox_protocol::bulk::MAX_BULK_FLOWS_PER_CLIENT;
 
 /// Sparse file large enough that no read stream reaches its end during a test.
 const ENDLESS_FILE: &str = "/tmp/endless";
