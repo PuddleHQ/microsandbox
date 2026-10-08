@@ -706,8 +706,11 @@ impl LocalContext {
         };
 
         // Build the command.
-        // A detached runtime's Windows creation flags are set by `spawn_runtime_command`.
+        // A detached runtime's Windows creation flags are set again by `spawn_runtime_command`
+        // (the same flags, plus its fallback when the launcher's job forbids breakaway).
         let mut cmd = Command::new(&msb_path);
+        // Before the pre_exec hooks below, which then already run in the new session.
+        super::launcher_isolation::isolate_from_launcher(cmd.as_std_mut(), mode);
         cmd.args(visible);
         if config.storage_reader.is_some() {
             // An old executable rejects this argument during CLI parsing, before opening a disk,
@@ -755,10 +758,6 @@ impl LocalContext {
             let mut disk_lock_fds: Vec<i32> = disk_locks.iter().map(AsRawFd::as_raw_fd).collect();
             unsafe {
                 cmd.pre_exec(move || {
-                    if startup_write_fd.is_some() {
-                        detach_from_launcher_session()?;
-                    }
-
                     let mut config_mapping =
                         InheritedFdMapping::new(config_raw_fd, microsandbox_runtime::vm::CONFIG_FD);
                     let mut parent_watch_mapping = parent_watch_fd.map(|fd| {
@@ -1737,23 +1736,6 @@ fn dup_inherited_fd(src: i32, dst: i32) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     if unsafe { libc::fcntl(dst, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn detach_from_launcher_session() -> std::io::Result<()> {
-    if unsafe { libc::setsid() } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = libc::SIG_IGN;
-    if unsafe { libc::sigemptyset(&mut action.sa_mask) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if unsafe { libc::sigaction(libc::SIGHUP, &action, std::ptr::null_mut()) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
