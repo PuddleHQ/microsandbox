@@ -323,6 +323,7 @@ impl PassthroughFs {
     pub(super) fn child_path(&self, parent: u64, name: &CStr) -> io::Result<PathBuf> {
         let name = validate_component(name)?;
         let parent = self.inode(parent)?;
+        refuse_short_name_alias(&parent.path(), name)?;
         Ok(parent.path().join(name))
     }
 
@@ -342,6 +343,8 @@ impl PassthroughFs {
 
         // These characters are unavailable in Windows filenames. A colon
         // can also address an NTFS stream, so stop before building a host path.
+        // Checked before the share's own Win32 name rules, which refuse them
+        // too: a lookup of such a name reports a missing file, not a refused one.
         if name.bytes().any(|byte| {
             matches!(
                 byte,
@@ -350,6 +353,10 @@ impl PassthroughFs {
         }) {
             return Err(linux_error(LINUX_ENOENT));
         }
+        if win32_name_refused(name) {
+            return Err(linux_error(LINUX_EPERM));
+        }
+        refuse_short_name_alias(&parent.path(), name)?;
 
         self.entry_for_path(parent.path().join(name))
     }
