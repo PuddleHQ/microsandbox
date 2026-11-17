@@ -124,7 +124,6 @@ test-utils = { path = "crates/testing/utils" }
 
 # External crates.
 anyhow = "1.0"
-astral-tokio-tar = "0.6"
 base64 = "0.23"
 age = { version = "0.13", default-features = false, features = ["async", "legacy"] }
 async-compression = "0.4"
