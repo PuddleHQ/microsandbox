@@ -1,7 +1,7 @@
 //! Removal of empty xattr records from local PAX headers.
 //!
 //! Rootless image builders can leave records such as `SCHILY.xattr.user.overlay.origin=` in
-//! layer tarballs. The tar parser rejects every empty local PAX value because an empty `path`
+//! layer tarballs. Layer ingestion rejects every empty local PAX value because an empty `path`
 //! or `size` can make parsers disagree about an archive. Xattr records cannot change where an
 //! entry lands or how long it is, and layer ingestion does not read them, so dropping the
 //! empty ones lets those images load without relaxing the check for any other key.
@@ -115,6 +115,11 @@ impl<R> EmptyXattrFilter<R> {
             ready: Vec::with_capacity(BLOCK_SIZE),
             ready_offset: 0,
         }
+    }
+
+    /// Return the wrapped stream. Bytes the filter already read stay behind.
+    pub(super) fn into_inner(self) -> R {
+        self.inner
     }
 
     /// Queue the assembled bytes for the parser.
@@ -393,9 +398,9 @@ mod tests {
 
     /// Build a ustar header block.
     fn header(path: &str, entry_type: u8, size: u64) -> Vec<u8> {
-        let mut header = tokio_tar::Header::new_ustar();
+        let mut header = tar::Header::new_ustar();
         header.set_path(path).unwrap();
-        header.set_entry_type(tokio_tar::EntryType::new(entry_type));
+        header.set_entry_type(tar::EntryType::new(entry_type));
         header.set_size(size);
         header.set_mode(0o644);
         header.set_cksum();
@@ -490,9 +495,13 @@ mod tests {
         append_file(&mut archive, "etc/hosts", b"127.0.0.1 localhost\n");
         finish(&mut archive);
 
-        let tree = ingest_tar(Cursor::new(&archive), &ResourceLimits::default(), None)
-            .await
-            .unwrap();
+        let tree = ingest_tar(
+            Cursor::new(archive.clone()),
+            &ResourceLimits::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
             file_contents(&tree, b"etc/hosts"),
@@ -510,9 +519,13 @@ mod tests {
         append_file(&mut archive, "etc/passwd", b"root:x:0:0\n");
         finish(&mut archive);
 
-        let tree = ingest_tar(Cursor::new(&archive), &ResourceLimits::default(), None)
-            .await
-            .unwrap();
+        let tree = ingest_tar(
+            Cursor::new(archive.clone()),
+            &ResourceLimits::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
             file_contents(&tree, b"etc/passwd"),
@@ -534,9 +547,13 @@ mod tests {
         append_file(&mut archive, "short", b"data");
         finish(&mut archive);
 
-        let tree = ingest_tar(Cursor::new(&archive), &ResourceLimits::default(), None)
-            .await
-            .unwrap();
+        let tree = ingest_tar(
+            Cursor::new(archive.clone()),
+            &ResourceLimits::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(file_contents(&tree, long_path.as_bytes()), b"data".to_vec());
     }
@@ -555,7 +572,12 @@ mod tests {
             append_file(&mut archive, "file", b"data");
             finish(&mut archive);
 
-            let result = ingest_tar(Cursor::new(&archive), &ResourceLimits::default(), None).await;
+            let result = ingest_tar(
+                Cursor::new(archive.clone()),
+                &ResourceLimits::default(),
+                None,
+            )
+            .await;
 
             assert!(result.is_err(), "empty {key} was accepted");
         }
@@ -573,7 +595,7 @@ mod tests {
         archive.resize(archive.len() + 4 * BLOCK_SIZE, 0);
 
         let result = ingest_compressed_tar(
-            Cursor::new(&archive),
+            Cursor::new(archive.clone()),
             Compression::None,
             &ResourceLimits::default(),
             None,
