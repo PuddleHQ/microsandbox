@@ -276,10 +276,11 @@ impl Sandbox {
         if matches!(&session.inner, crate::context::SandboxInner::Local(_)) {
             // Preserve buffered execution's existing deadline/kill contract.
             let timeout = options.timeout.take();
+            let cap = options.max_output;
             let execution = self
                 .execute_stream_prepared(session, command, options, explicit_argv)
                 .await?;
-            return agent::collect_buffered(execution, timeout).await;
+            return agent::collect_buffered(execution, timeout, cap).await;
         }
         self.backend
             .sandbox_ops()
