@@ -296,6 +296,7 @@ impl Sandbox {
         match self.open_agent().await? {
             PreparedAgent::Direct(lease) => {
                 let timeout = options.timeout.take();
+                let cap = options.max_output;
                 let (program, explicit_argv) =
                     command.resolve(&lease.session, &mut options.args)?;
                 let mut execution = agent::exec_stream_on_connection(
@@ -311,7 +312,7 @@ impl Sandbox {
                 )
                 .await?;
                 execution.retain_runtime(lease.session);
-                agent::collect_buffered(execution, timeout).await
+                agent::collect_buffered(execution, timeout, cap).await
             }
             PreparedAgent::Fallback(session) => {
                 let (program, _) = command.resolve(&session, &mut options.args)?;
