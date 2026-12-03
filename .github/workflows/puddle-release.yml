@@ -1,17 +1,24 @@
-# puddle fork: build msb.exe for Windows (MSVC) from a v<release>-puddle.N tag, test it,
-# and publish it as a release asset next to upstream's libkrunfw.dll and the fork-built agentd.
+# puddle fork: build msb.exe and libkrunfw.dll for Windows (MSVC) from a v<release>-puddle.N tag,
+# test them, and publish them as release assets next to the fork-built agentd.
 # The Linux msb is built from the same tag (build-linux) and published with upstream's Linux
 # libkrunfw, so Puddle's CI downloads it instead of building it (about 8 minutes per cache miss).
 #
-# Fork-only file (not in upstream). The kernel and libkrunfw stay upstream's: they are downloaded
-# from the matching upstream release and checked against its checksums.sha256. agentd is built here
+# Fork-only file (not in upstream). The Linux libkrunfw stays upstream's: it is downloaded from the
+# matching upstream release and checked against its checksums.sha256. The Windows libkrunfw.dll is
+# built here (firmware-windows, build-windows) from the tag's vendor/libkrunfw with upstream's
+# Windows kernel config (config-libkrunfw-windows_x86_64, `make OS=Windows`), which has netfilter
+# again since libkrunfw #38 (the fork built it from the Linux config before v0.8.4; the job still
+# checks that netfilter is built in). vendor/libkrunfw points at PuddleHQ/libkrunfw (branch
+# `puddle-v0.8.4`), upstream's libkrunfw with /dev/mem left out of every kernel config. agentd is built here
 # (musl, x86_64) from the same source as msb, because the fork changes code that runs in the guest
 # (the per-client forward limit) and the host and guest must agree on it.
 #
 # Triggers:
 # * push of a tag v*-puddle.* whose commit contains this file: build, test, publish.
 # * workflow_dispatch with a tag (for tags made before this file existed): build and test;
-#   publish only when `publish` is true.
+#   publish only when `publish` is true. With `ref` (a branch or commit) it builds and tests that
+#   source as the release candidate of `tag` before the tag exists, and never publishes: releases are
+#   immutable, so a tag is pushed only after its candidate passed.
 # * push to the puddle branch that changes this file, .github/puddle/ or the repros: build and test the
 #   newest v*-puddle.* tag reachable from the pushed commit; never publishes.
 # * workflow_call from puddle-autobump.yml with `candidate: true`: the gates for a replayed stack that
@@ -39,6 +46,11 @@ on:
         required: false
         default: false
         type: boolean
+      ref:
+        description: "Release candidate: branch or commit to build in place of the tag, which need not exist yet (never publishes)"
+        required: false
+        default: ""
+        type: string
   workflow_call:
     inputs:
       tag:
@@ -87,6 +99,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       tag: ${{ steps.tags.outputs.tag }}
+      src: ${{ steps.tags.outputs.src }}
       version: ${{ steps.tags.outputs.version }}
       upstream_tag: ${{ steps.tags.outputs.upstream_tag }}
       prev_tag: ${{ steps.prev.outputs.prev_tag }}
@@ -102,8 +115,14 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
+          if [ -n "$INPUT_REF" ] && [ "$INPUT_PUBLISH" = true ]; then
+            echo "::error::a release candidate (ref $INPUT_REF) is never published; tag it and publish the tag"
+            exit 1
+          fi
           if [ -n "$INPUT_TAG" ]; then
             TAG=$INPUT_TAG
           elif [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -129,6 +148,7 @@ jobs:
             echo "tag=$TAG"
             echo "version=${TAG#v}"
             echo "upstream_tag=$upstream"
+            echo "src=${INPUT_REF:-$TAG}"
           } >> "$GITHUB_OUTPUT"
           echo "fork tag $TAG, upstream release $upstream"
 
@@ -144,7 +164,7 @@ jobs:
           echo "prev_tag=$prev" >> "$GITHUB_OUTPUT"
           echo "previous fork release for the volume check: ${prev:-none}"
 
-      - name: Download upstream libkrunfw (Windows, Linux), agentd, checksums
+      - name: Download upstream libkrunfw (Linux), agentd, checksums
         env:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ steps.tags.outputs.upstream_tag }}
@@ -152,13 +172,12 @@ jobs:
           set -euo pipefail
           mkdir -p upstream
           gh release download "$UPSTREAM_TAG" -R "$UPSTREAM_REPO" -D upstream \
-            -p checksums.sha256 -p libkrunfw-windows-x86_64.dll -p libkrunfw-linux-x86_64.so -p agentd-x86_64
+            -p checksums.sha256 -p libkrunfw-linux-x86_64.so -p agentd-x86_64
 
       - name: Verify against upstream checksums.sha256
         run: |
           set -euo pipefail
           v=.github/puddle/verify-asset.sh
-          bash "$v" upstream/checksums.sha256 upstream/libkrunfw-windows-x86_64.dll libkrunfw-windows-x86_64.dll
           bash "$v" upstream/checksums.sha256 upstream/libkrunfw-linux-x86_64.so libkrunfw-linux-x86_64.so
           bash "$v" upstream/checksums.sha256 upstream/agentd-x86_64 agentd-x86_64
           # Self-test: a file with one byte changed must be refused.
@@ -187,7 +206,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.candidate }}
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.src }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ inputs.candidate }}
@@ -244,16 +263,79 @@ jobs:
           path: out/agentd-x86_64
           compression-level: 0
 
+  # The guest kernel for the Windows libkrunfw.dll, built from the tag's vendor/libkrunfw with the
+  # Linux firmware's kernel config (no OS=Windows): the same kernel config as the Linux libkrunfw.
+  firmware-windows:
+    name: Windows guest kernel (libkrunfw fork, Windows config)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.candidate }}
+        with:
+          ref: ${{ needs.prepare.outputs.src }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.candidate }}
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.prepare.outputs.upstream_tag }}
+
+      - name: Checkout libkrunfw sources
+        run: git submodule update --init --depth 1 vendor/libkrunfw
+
+      - name: Kernel source (checked against kernel.org's sha256sums)
+        uses: ./.github/actions/cache-libkrunfw-kernel
+
+      - name: Install firmware build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcap-ng-dev gcc make flex bison libelf-dev bc python3-pyelftools
+
+      # Upstream release.yml's firmware-windows-x86_64 build (make_args: OS=Windows kernel.c).
+      - name: Build kernel.c
+        working-directory: vendor/libkrunfw
+        run: make -j"$(nproc)" OS=Windows kernel.c
+
+      # The guest must have netfilter (iptables, nft, dockerd's bridge); upstream's Windows config
+      # lacked it before libkrunfw #38.
+      - name: Kernel config has netfilter
+        working-directory: vendor/libkrunfw
+        run: |
+          set -euo pipefail
+          cfg=$(ls -d linux-*/.config)
+          for opt in CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NF_NAT CONFIG_IP_NF_IPTABLES CONFIG_BRIDGE CONFIG_VETH; do
+            grep -qx "$opt=y" "$cfg" || { echo "::error::$opt is not built in ($cfg)"; exit 1; }
+          done
+          echo "netfilter options built in: $cfg"
+          sha256sum kernel.c
+
+      # vendor/libkrunfw is PuddleHQ/libkrunfw, whose kernel configs leave out /dev/mem: guest root
+      # must not map the virtio-mmio windows of the host's devices through it.
+      - name: Kernel config has no /dev/mem
+        working-directory: vendor/libkrunfw
+        run: |
+          set -euo pipefail
+          cfg=$(ls -d linux-*/.config)
+          grep -qx '# CONFIG_DEVMEM is not set' "$cfg" || { echo "::error::CONFIG_DEVMEM is not off in $cfg"; exit 1; }
+          echo "/dev/mem left out: $cfg"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: puddle-kernel-windows
+          path: vendor/libkrunfw/kernel.c
+          compression-level: 6
+
   build-windows:
     name: Build msb.exe + boot smoke (windows-2025)
-    needs: [prepare, build-agentd]
+    needs: [prepare, build-agentd, firmware-windows]
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.candidate }}
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.src }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ inputs.candidate }}
@@ -303,6 +385,25 @@ jobs:
           name: puddle-agentd
           path: agentd/
 
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: puddle-kernel-windows
+          path: vendor/libkrunfw/
+
+      # Upstream's release-windows.yml "Build libkrunfw.dll" step, on this run's kernel.c.
+      - name: Build libkrunfw.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\vendor\libkrunfw\scripts\build-windows.ps1 `
+            -SkipKernelBundle `
+            -AbiVersion 5 `
+            -Architecture amd64 `
+            -HostArchitecture amd64 `
+            -Output libkrunfw.dll `
+            -ImportLibrary libkrunfw.lib
+          (Get-FileHash vendor\libkrunfw\libkrunfw.dll -Algorithm SHA256).Hash
+
       # embed-binaries takes the prebuilt agentd from MSB_EMBED_ARTIFACTS_DIR (named `agentd`).
       - name: Stage this run's agentd for embedding
         shell: pwsh
@@ -326,7 +427,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path out, runtime | Out-Null
           Copy-Item "target\$env:RUST_TARGET\release\msb.exe" out\msb-windows-x86_64.exe -Force
           Copy-Item out\msb-windows-x86_64.exe runtime\msb.exe -Force
-          Copy-Item upstream\libkrunfw-windows-x86_64.dll runtime\libkrunfw.dll -Force
+          Copy-Item vendor\libkrunfw\libkrunfw.dll out\libkrunfw-windows-x86_64.dll -Force
+          Copy-Item out\libkrunfw-windows-x86_64.dll runtime\libkrunfw.dll -Force
 
       # The Windows-only bootstrap root (crates/runtime/lib/runner/bootstrap_fs.rs) has no other CI:
       # its mountpoints keep PID 1 alive when the kernel starts it without a console (T-164). The
@@ -351,7 +453,7 @@ jobs:
         run: |
           $want = (Get-FileHash agentd\agentd-x86_64 -Algorithm SHA256).Hash
           $staged = Get-ChildItem "target\$env:RUST_TARGET\release\build" -Recurse -File -Filter agentd |
-            Where-Object { $_.FullName -match 'microsandbox-filesystem-[0-9a-f]+\\out\\agentd$' }
+            Where-Object { $_.FullName -match 'microsandbox-filesystem[-\\][0-9a-f]+\\out\\agentd$' }
           if (-not $staged) { throw "no staged agentd found under target\$env:RUST_TARGET\release\build" }
           foreach ($f in $staged) {
             $got = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
@@ -384,7 +486,9 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: msb-windows-x86_64
-          path: out/msb-windows-x86_64.exe
+          path: |
+            out/msb-windows-x86_64.exe
+            out/libkrunfw-windows-x86_64.dll
           compression-level: 0
 
   # The Linux msb, built from the tag's own source like the Windows one, embedding this run's agentd.
@@ -398,7 +502,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.candidate }}
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.src }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ inputs.candidate }}
@@ -465,7 +569,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.candidate }}
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.src }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ inputs.candidate }}
@@ -561,7 +665,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.candidate }}
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.src }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ inputs.candidate }}
@@ -680,7 +784,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true' && !inputs.candidate
     uses: ./.github/workflows/puddle-launcher-isolation.yml
     with:
-      ref: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.src }}
 
   vsock-tail:
     name: Vsock tail
@@ -688,7 +792,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true' && !inputs.candidate
     uses: ./.github/workflows/puddle-vsock-tail.yml
     with:
-      ref: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.src }}
 
   forward-cap-linux:
     name: Forward cap Linux
@@ -696,7 +800,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true' && !inputs.candidate
     uses: ./.github/workflows/puddle-forward-cap.yml
     with:
-      ref: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.src }}
 
   linux-discard:
     name: Linux discard
@@ -704,7 +808,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true' && !inputs.candidate
     uses: ./.github/workflows/puddle-linux-discard.yml
     with:
-      ref: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.src }}
 
   root-journal:
     name: Root-disk journal
@@ -712,7 +816,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true' && !inputs.candidate
     uses: ./.github/workflows/puddle-root-journal.yml
     with:
-      ref: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.src }}
 
   # A workspace volume made by the previous fork release opens, reads and writes on this build.
   volume-compat:
@@ -774,7 +878,7 @@ jobs:
     name: Publish release
     needs: [prepare, build-agentd, build-windows, build-linux, test-windows, test-linux, repros, volume-compat, launcher-isolation, vsock-tail, forward-cap-linux, linux-discard, root-journal]
     if: >-
-      !cancelled() && !inputs.candidate && (github.ref_type == 'tag' || inputs.publish) &&
+      !cancelled() && !inputs.candidate && !inputs.ref && (github.ref_type == 'tag' || inputs.publish) &&
       needs.prepare.result == 'success' && needs.build-agentd.result == 'success' &&
       needs.build-windows.result == 'success' && needs.build-linux.result == 'success' &&
       needs.test-windows.result == 'success' && needs.test-linux.result == 'success' &&
@@ -818,4 +922,4 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash _puddle/.github/puddle/publish-release.sh "$TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "$RUN_URL" assets upstream
+        run: bash _puddle/.github/puddle/publish-release.sh "$TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "$RUN_URL" assets upstream "_puddle/.github/puddle/release-notes/$TAG.md"
