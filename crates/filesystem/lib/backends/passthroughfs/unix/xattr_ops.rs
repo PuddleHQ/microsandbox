@@ -113,8 +113,11 @@ pub(crate) fn do_getxattr(
         return Err(platform::enodata());
     }
 
+    // A hidden name reads as absent, as listxattr already reports it. EACCES
+    // here fails every execve from the mount: the kernel reads
+    // security.capability for file capabilities and treats only ENODATA as none.
     if !guest_xattr_name_allowed(name.to_bytes()) {
-        return Err(platform::eacces());
+        return Err(platform::enodata());
     }
 
     with_xattr_fd(fs, ino, |fd| {

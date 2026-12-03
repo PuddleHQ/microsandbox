@@ -90,7 +90,7 @@ fn test_host_xattr_namespaces_are_rejected_in_every_stat_virtualization_mode() {
             );
             TestSandbox::assert_errno(
                 sb.fs.getxattr(sb.ctx(), entry.inode, &key, 64),
-                LINUX_EACCES,
+                LINUX_ENODATA,
             );
             TestSandbox::assert_errno(sb.fs.removexattr(sb.ctx(), entry.inode, &key), LINUX_EACCES);
         }
@@ -312,13 +312,26 @@ fn test_setxattr_override_rejected() {
 }
 
 #[test]
-fn test_getxattr_override_rejected() {
+fn test_getxattr_override_reads_as_absent() {
     let sb = TestSandbox::new();
     let (entry, _handle) = sb.fuse_create_root("xattr.txt").unwrap();
     let result = sb
         .fs
         .getxattr(sb.ctx(), entry.inode, OVERRIDE_XATTR_KEY, 256);
-    TestSandbox::assert_errno(result, LINUX_EACCES);
+    TestSandbox::assert_errno(result, LINUX_ENODATA);
+}
+
+/// execve reads security.capability and fails with any error but ENODATA.
+#[test]
+fn test_getxattr_security_capability_reads_as_absent() {
+    let sb = TestSandbox::new();
+    let (entry, _handle) = sb.fuse_create_root("tool").unwrap();
+    for size in [0, 64] {
+        let result = sb
+            .fs
+            .getxattr(sb.ctx(), entry.inode, c"security.capability", size);
+        TestSandbox::assert_errno(result, LINUX_ENODATA);
+    }
 }
 
 #[test]
