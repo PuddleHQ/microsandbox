@@ -5849,6 +5849,7 @@ mod tests {
         );
     }
 
+    #[allow(deprecated)]
     #[tokio::test]
     async fn encrypted_batch_authenticates_all_inputs_before_publication() {
         use age::secrecy::ExposeSecret;
