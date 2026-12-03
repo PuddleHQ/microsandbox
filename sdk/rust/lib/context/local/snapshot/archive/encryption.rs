@@ -6,6 +6,8 @@ use std::io::{BufReader, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+// Existing archives and the recipient strings callers hold are classic X25519, so this module keeps
+// that wire format on purpose; age 0.13 deprecates it for new keys only.
 use age::x25519;
 #[cfg(feature = "net")]
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -156,6 +158,7 @@ pub(super) fn import_credentials(
     }
 }
 
+#[allow(deprecated)]
 pub(super) fn encryptor(recipients: &[String]) -> MicrosandboxResult<age::Encryptor> {
     let keys = recipients
         .iter()
@@ -285,6 +288,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn opens_an_archive_written_by_age_0_11() {
+        // Written by age 0.11.5 (the version before the 0.13 bump) to a fresh X25519 recipient.
+        let staging = tempfile::tempdir().unwrap();
+        let path = staging.path().join("old.msb");
+        std::fs::write(&path, include_bytes!("testdata/age-0.11.5.age")).unwrap();
+        let identity_path = staging.path().join("old.identity");
+        std::fs::write(&identity_path, include_bytes!("testdata/age-0.11.5.identity")).unwrap();
+        let keys = read_identities(&identity_path).unwrap();
+        let mut actual = Vec::new();
+        decrypt(&path, &keys, staging.path())
+            .unwrap()
+            .read_to_end(&mut actual)
+            .unwrap();
+        assert_eq!(actual, b"puddle snapshot archive written by age 0.11.5");
+    }
+
+    #[allow(deprecated)]
     #[test]
     fn authenticates_the_entire_archive_before_returning_plaintext() {
         let staging = tempfile::tempdir().unwrap();
