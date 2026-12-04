@@ -119,6 +119,14 @@ pub(crate) async fn build_pool(
                 SqlitePoolOptions::new()
                     .max_connections(max_connections)
                     .acquire_timeout(connect_timeout)
+                    // A connection to a local file never goes stale, so it is kept for the life
+                    // of the pool. sqlx's defaults (closed after 30 minutes, or 10 idle) suit a
+                    // database server; here each sqlx SQLite connection owns a worker thread, so
+                    // every recycle started a new thread and rebuilt the connection's cache, and
+                    // glibc put those allocations in another malloc arena: an idle host process
+                    // grew by about 1.5 MiB every 30 minutes.
+                    .max_lifetime(None)
+                    .idle_timeout(None)
                     .connect_with(connect_options.clone())
             }),
         )
@@ -370,6 +378,23 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn catalog_connections_are_never_recycled_by_age_or_idleness() {
+        let root = tempfile::tempdir().unwrap();
+        let pool = build_pool(
+            &root.path().join("msb.db"),
+            2,
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            true,
+        )
+        .await
+        .unwrap();
+        let options = pool.get_sqlite_connection_pool().options();
+        assert_eq!(options.get_max_lifetime(), None);
+        assert_eq!(options.get_idle_timeout(), None);
     }
 
     #[tokio::test]
