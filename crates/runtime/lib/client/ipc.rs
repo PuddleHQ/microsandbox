@@ -16,6 +16,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use microsandbox_utils::process_lock::HeldLock;
 use sha2::{Digest, Sha256};
 
 //--------------------------------------------------------------------------------------------------
@@ -608,12 +609,17 @@ pub fn sandbox_transition_lock_path(run_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Claim a name transition without waiting; a live creator must never be reaped as abandoned.
-pub fn try_acquire_transition_guard(run_dir: &Path, name: &str) -> std::io::Result<Option<File>> {
+///
+/// The guard unlocks before it closes, so a child forked meanwhile cannot keep the claim.
+pub fn try_acquire_transition_guard(
+    run_dir: &Path,
+    name: &str,
+) -> std::io::Result<Option<HeldLock>> {
     let path = sandbox_transition_lock_path(run_dir, name);
     std::fs::create_dir_all(path.parent().expect("transition path has parent"))?;
     let file = microsandbox_utils::process_lock::open_lock_file(&path)?;
     if microsandbox_utils::process_lock::try_lock_exclusive(&file)? {
-        Ok(Some(file))
+        Ok(Some(HeldLock::new(file)))
     } else {
         Ok(None)
     }
@@ -628,12 +634,12 @@ pub fn snapshot_lineage_lock_path(run_dir: &Path, name: &str) -> PathBuf {
 pub fn try_acquire_snapshot_lineage_guard(
     run_dir: &Path,
     name: &str,
-) -> std::io::Result<Option<File>> {
+) -> std::io::Result<Option<HeldLock>> {
     let path = snapshot_lineage_lock_path(run_dir, name);
     std::fs::create_dir_all(path.parent().expect("lineage lock path has parent"))?;
     let file = microsandbox_utils::process_lock::open_lock_file(&path)?;
     if microsandbox_utils::process_lock::try_lock_exclusive(&file)? {
-        Ok(Some(file))
+        Ok(Some(HeldLock::new(file)))
     } else {
         Ok(None)
     }

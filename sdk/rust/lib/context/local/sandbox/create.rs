@@ -116,7 +116,7 @@ struct ImagePlatform<'a> {
 /// The file handle owns a process-held lock. Closing it releases the lock on both Unix and
 /// Windows, including when a lifecycle caller exits unexpectedly.
 pub(crate) struct SandboxTransitionGuard {
-    _file: File,
+    _lock: microsandbox_utils::process_lock::HeldLock,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -2297,7 +2297,9 @@ impl LocalContext {
         // when many callers converge on the same name.
         loop {
             if microsandbox_utils::process_lock::try_lock_exclusive(&file)? {
-                return Ok(SandboxTransitionGuard { _file: file });
+                return Ok(SandboxTransitionGuard {
+                    _lock: microsandbox_utils::process_lock::HeldLock::new(file),
+                });
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
