@@ -27,7 +27,9 @@ impl RuntimeExit {
         lifecycle: &Path,
         run_id: Option<i32>,
     ) -> std::io::Result<Option<Self>> {
-        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+        // The runtime is never this process. Here the reserved descriptor slot holds
+        // whatever the lowest free descriptor was, which can be this sandbox's own lock.
+        let Some(pid) = pid.filter(|pid| *pid > 0 && *pid != std::process::id() as i32) else {
             return Ok(None);
         };
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
