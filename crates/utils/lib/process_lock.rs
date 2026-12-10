@@ -217,6 +217,25 @@ pub fn release(file: File) {
     drop(file);
 }
 
+/// A lock this process holds on an open lock file, released with [`release`] on drop.
+#[derive(Debug)]
+pub struct HeldLock(Option<File>);
+
+impl HeldLock {
+    /// Takes ownership of a file whose lock this process already holds.
+    pub fn new(file: File) -> Self {
+        Self(Some(file))
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            release(file);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn lock_exclusive_inner(file: &File, nonblocking: bool) -> io::Result<bool> {
     let operation = if nonblocking {
@@ -347,6 +366,21 @@ mod tests {
         assert!(try_lock_exclusive(&released).unwrap());
         let child = fork_with_delayed_exec();
         release(released);
+        assert!(try_lock_exclusive(&open_lock_file(&path).unwrap()).unwrap());
+        child.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_held_lock_frees_it_while_a_forked_child_still_shares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transition.lock");
+
+        let file = open_lock_file(&path).unwrap();
+        assert!(try_lock_exclusive(&file).unwrap());
+        let held = HeldLock::new(file);
+        let child = fork_with_delayed_exec();
+        drop(held);
         assert!(try_lock_exclusive(&open_lock_file(&path).unwrap()).unwrap());
         child.join().unwrap();
     }
