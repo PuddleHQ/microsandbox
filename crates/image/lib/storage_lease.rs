@@ -791,7 +791,9 @@ impl StorageLease {
 
 impl Drop for LeaseFile {
     fn drop(&mut self) {
-        drop(self.file.take());
+        if let Some(file) = self.file.take() {
+            process_lock::release(file);
+        }
         if let Some(released) = &self.released {
             released.send_modify(|generation| *generation = generation.wrapping_add(1));
         }
