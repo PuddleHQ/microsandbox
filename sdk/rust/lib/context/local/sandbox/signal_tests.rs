@@ -48,7 +48,9 @@ pub(super) fn expect_line(lines: &Receiver<String>, expected: &str) {
         let line = lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|error| panic!("child did not report {expected:?}: {error}"));
-        if line.trim() == expected {
+        // A serial libtest run (one CPU or --test-threads=1) prints "test <name> ... "
+        // before the child's own output, on the same line.
+        if line.trim().ends_with(expected) {
             return;
         }
     }
