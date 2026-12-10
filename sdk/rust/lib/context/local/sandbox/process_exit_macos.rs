@@ -56,7 +56,9 @@ struct VnodeFdInfo {
 impl RuntimeExit {
     /// Select under the sandbox transition guard, before requesting shutdown.
     pub(super) fn capture(pid: Option<i32>, lifecycle: &Path) -> io::Result<Option<Self>> {
-        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+        // The runtime is never this process. Here the reserved descriptor slot holds
+        // whatever the lowest free descriptor was, which can be this sandbox's own lock.
+        let Some(pid) = pid.filter(|pid| *pid > 0 && *pid != std::process::id() as i32) else {
             return Ok(None);
         };
         let Some(identity) = process_state(pid)? else {
