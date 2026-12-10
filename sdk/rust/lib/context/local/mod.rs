@@ -48,7 +48,6 @@ use std::{
 
 use microsandbox_db::pool::DbPools;
 use microsandbox_migration::schema_metadata;
-use microsandbox_migration::{Migrator, MigratorTrait};
 use microsandbox_types::DeploymentProfile;
 use microsandbox_utils::process_lock::{lock_exclusive, open_lock_file, unlock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
@@ -753,7 +752,7 @@ async fn connect_catalog(
         // The SDK/CLI owns the catalog format, independently of the selected
         // VM executable. Historical runtime processes open pools without
         // migrating; their launch protocol is adapted separately.
-        Migrator::up(pools.write().inner(), None).await?;
+        database::initialize(&pools).await?;
     }
 
     // Descriptor translation mutates the same installation state as schema
@@ -926,6 +925,7 @@ fn reject_symlinks_in_existing_components(path: &Path) -> MicrosandboxResult<()>
 
 #[cfg(test)]
 mod tests {
+    use microsandbox_migration::{Migrator, MigratorTrait};
     use microsandbox_types::snapshot::Manifest;
     use microsandbox_types::{
         CpuPlacement, MemoryPlacement, NumaPlacement, PlacementProfile, SandboxResourcesPatch,
@@ -1336,6 +1336,63 @@ mod tests {
 
         // Running migrations again on the same DB should succeed.
         Migrator::up(pools.write().inner(), None).await.unwrap();
+    }
+
+    /// A first start that stops part-way through creating the catalog (the process is
+    /// killed, crashes or loses power) must not leave a migration's schema change without
+    /// its history row: the next start would apply it again and fail for good with
+    /// "duplicate column name". A failing statement stands in for the stop, deterministically.
+    #[tokio::test]
+    async fn test_connect_and_migrate_after_an_interrupted_first_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_dir = tmp.path().join("db");
+        let snapshots_dir = tmp.path().join("snapshots");
+        let database = DatabaseConfig::default();
+        microsandbox_db::pool::ensure_private_database_directory(&db_dir).unwrap();
+        let pools = DbPools::open(
+            &db_dir.join(microsandbox_utils::DB_FILENAME),
+            1,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        // An earlier first start created the first tables, then stopped.
+        Migrator::up(pools.write().inner(), Some(3)).await.unwrap();
+        // The split-snapshot-identity migration adds its columns, then creates this
+        // index: an index of that name already in place fails it half-way.
+        for sql in [
+            "CREATE TABLE obstacle (x TEXT)",
+            "CREATE INDEX idx_snapshot_index_snapshot_id ON obstacle (x)",
+        ] {
+            pools.write().inner().execute_unprepared(sql).await.unwrap();
+        }
+        drop(pools);
+
+        connect_and_migrate(&db_dir, &database, &snapshots_dir)
+            .await
+            .unwrap_err();
+
+        let pools = DbPools::open(
+            &db_dir.join(microsandbox_utils::DB_FILENAME),
+            1,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        pools
+            .write()
+            .inner()
+            .execute_unprepared("DROP TABLE obstacle")
+            .await
+            .unwrap();
+        drop(pools);
+
+        let pools = connect_and_migrate(&db_dir, &database, &snapshots_dir)
+            .await
+            .unwrap();
+        assert!(database::is_current(pools.read()).await.unwrap());
     }
 
     #[tokio::test]
