@@ -181,6 +181,19 @@ pub(super) async fn requires_initialization<C: ConnectionTrait>(
     Err(newer_schema_error("unrecognized migration history"))
 }
 
+/// Create the catalog of a new home, or finish one whose first start stopped
+/// part-way. One transaction, as in [`upgrade`]: sea-orm applies SQLite
+/// migrations without one, so a start that stopped between a migration's
+/// schema change and its history row (killed, crashed, power lost) left a
+/// catalog that every later open failed on, applying that change again
+/// ("duplicate column name").
+pub(super) async fn initialize(pools: &microsandbox_db::pool::DbPools) -> MicrosandboxResult<()> {
+    let transaction = pools.write().inner().begin().await?;
+    Migrator::up(&transaction, None).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
 pub(super) async fn upgrade(pools: &microsandbox_db::pool::DbPools) -> MicrosandboxResult<()> {
     // The caller holds the migration file lock. Existing runtimes do not hold
     // that lock throughout their lifetimes, so also exclude installation work
