@@ -16,6 +16,7 @@ use microsandbox_runtime::checkpoint::migration::{
     self, AliasSource, AuthorizedAlias, MigrationBindings,
 };
 use microsandbox_runtime::ipc::{self, SandboxLifecycleGuard};
+use microsandbox_utils::process_lock::HeldLock;
 use microsandbox_types::VolumeMount;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
@@ -63,6 +64,7 @@ pub(crate) struct AliasDiscovery {
 /// The caller performs capture synchronously with these guards in scope, never in a detached task.
 #[derive(Default)]
 pub(crate) struct AliasGuards {
+    _names: Vec<HeldLock>,
     _files: Vec<File>,
     _lifecycles: Vec<SandboxLifecycleGuard>,
     _storage: Vec<CreationStorage>,
@@ -361,11 +363,11 @@ pub(crate) async fn resolve_with_catalog(
             .find(|row| row.id == *id)
             .expect("discovered catalog record");
         if !excluded.contains(id) {
-            guards._files.push(
+            guards._names.push(
                 ipc::try_acquire_transition_guard(&backend.config().run_dir(), &peer.name)?
                     .ok_or_else(|| busy(&peer.name))?,
             );
-            guards._files.push(
+            guards._names.push(
                 ipc::try_acquire_snapshot_lineage_guard(&backend.config().run_dir(), &peer.name)?
                     .ok_or_else(|| busy(&peer.name))?,
             );
@@ -480,11 +482,11 @@ async fn exclude_unclassified_writers(
             .iter()
             .find(|row| row.id == *id)
             .ok_or_else(|| failure("legacy runtime identity changed; retry migration"))?;
-        guards._files.push(
+        guards._names.push(
             ipc::try_acquire_transition_guard(&backend.config().run_dir(), &peer.name)?
                 .ok_or_else(|| busy(&peer.name))?,
         );
-        guards._files.push(
+        guards._names.push(
             ipc::try_acquire_snapshot_lineage_guard(&backend.config().run_dir(), &peer.name)?
                 .ok_or_else(|| busy(&peer.name))?,
         );
