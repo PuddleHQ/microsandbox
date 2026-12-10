@@ -29,7 +29,7 @@ pub(crate) struct CreationStorage {
 #[derive(Clone)]
 enum StorageOwner {
     Reserved {
-        _lock: Arc<File>,
+        _lock: Arc<CreationLock>,
     },
     #[cfg(test)]
     Temporary {
@@ -38,6 +38,9 @@ enum StorageOwner {
     #[cfg(test)]
     Fixture,
 }
+
+/// The creation lock, released before close so a child forked meanwhile cannot keep it.
+struct CreationLock(Option<File>);
 
 /// Evidence held by the caller before removing incomplete storage.
 pub(crate) enum RemovalMode {
@@ -75,7 +78,7 @@ impl CreationStorage {
             path: local.sandboxes_dir().join(name),
             copy_snapshot_files: local.config().copy_snapshot_files(),
             owner: StorageOwner::Reserved {
-                _lock: Arc::new(file),
+                _lock: Arc::new(CreationLock(Some(file))),
             },
         })
     }
@@ -232,6 +235,14 @@ impl LocalContext {
 //--------------------------------------------------------------------------------------------------
 // Trait Implementations
 //--------------------------------------------------------------------------------------------------
+
+impl Drop for CreationLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            microsandbox_utils::process_lock::release(file);
+        }
+    }
+}
 
 impl Deref for CreationStorage {
     type Target = Path;
