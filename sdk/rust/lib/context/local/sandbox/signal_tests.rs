@@ -48,7 +48,9 @@ pub(super) fn expect_line(lines: &Receiver<String>, expected: &str) {
         let line = lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|error| panic!("child did not report {expected:?}: {error}"));
-        if line.trim() == expected {
+        // A serial libtest run (one CPU or --test-threads=1) prints "test <name> ... "
+        // before the child's own output, on the same line.
+        if line.trim().ends_with(expected) {
             return;
         }
     }
@@ -367,6 +369,33 @@ async fn drain_sandbox_still_drains_a_proven_runtime() {
     assert_eq!(
         recorded_sandbox_status(&backend, id).await,
         SandboxStatus::Draining
+    );
+}
+
+#[tokio::test]
+async fn own_process_holding_the_lifecycle_lock_at_the_reserved_descriptor_is_not_signaled() {
+    use std::os::fd::AsRawFd;
+
+    // Fixtures record this test process as the runtime. Once enough descriptors are open,
+    // its own lifecycle guard takes the runtime's reserved slot and looks like a proven
+    // runtime: the drain then sent SIGUSR1 to the whole test binary.
+    let home = test_home();
+    let (backend, id) =
+        backend_with_stale_running_pid(home.path(), "busy", std::process::id() as i32).await;
+    let mut padding = Vec::new();
+    while padding.last().is_none_or(|file: &std::fs::File| {
+        file.as_raw_fd() < microsandbox_runtime::vm::LIFECYCLE_LOCK_FD - 1
+    }) {
+        padding.push(std::fs::File::open("/dev/null").unwrap());
+    }
+    let _guard =
+        microsandbox_runtime::ipc::acquire_lifecycle_guard(&backend.config().run_dir(), "busy")
+            .unwrap();
+    drop(padding);
+    assert!(backend.drain_sandbox("busy", Some(id)).await.is_err());
+    assert_eq!(
+        recorded_sandbox_status(&backend, id).await,
+        SandboxStatus::Running
     );
 }
 

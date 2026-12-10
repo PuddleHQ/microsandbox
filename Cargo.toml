@@ -52,7 +52,7 @@ members = [
 [workspace.package]
 authors = ["Super Rad Company <development@superrad.company>"]
 repository = "https://github.com/superradcompany/microsandbox"
-version = "0.8.4-puddle.4"
+version = "0.8.4-puddle.5"
 license = "Apache-2.0"
 edition = "2024"
 
@@ -79,22 +79,22 @@ strip = false
 # Exact (`=`) pins: these crates share private, unstable APIs across patch
 # releases, so every published version must resolve its siblings to the same
 # version. Caret would let an older release pull newer siblings and break.
-microsandbox = { version = "=0.8.4-puddle.4", path = "sdk/rust", default-features = false }
-microsandbox-agent-client = { version = "=0.8.4-puddle.4", path = "packages/agent-client/rust" }
-microsandbox-control-client = { version = "=0.8.4-puddle.4", path = "packages/control-client/rust" }
-microsandbox-protocol-client = { version = "=0.8.4-puddle.4", path = "packages/protocol-client/rust" }
-microsandbox-db = { version = "=0.8.4-puddle.4", path = "crates/db" }
-microsandbox-filesystem = { version = "=0.8.4-puddle.4", path = "crates/filesystem", default-features = false }
-microsandbox-image = { version = "=0.8.4-puddle.4", path = "crates/image" }
-microsandbox-metrics = { version = "=0.8.4-puddle.4", path = "crates/metrics" }
-microsandbox-types-macros = { version = "=0.8.4-puddle.4", path = "packages/microsandbox-types/macros" }
-microsandbox-types = { version = "=0.8.4-puddle.4", path = "packages/microsandbox-types/rust" }
-microsandbox-migration = { version = "=0.8.4-puddle.4", path = "crates/migration" }
-microsandbox-network = { version = "=0.8.4-puddle.4", path = "crates/network", default-features = false }
-microsandbox-protocol = { version = "=0.8.4-puddle.4", path = "crates/protocol" }
-microsandbox-runtime = { version = "=0.8.4-puddle.4", path = "crates/runtime", default-features = false }
-microsandbox-utils = { version = "=0.8.4-puddle.4", path = "crates/utils" }
-microsandbox-vsock = { version = "=0.8.4-puddle.4", path = "crates/vsock" }
+microsandbox = { version = "=0.8.4-puddle.5", path = "sdk/rust", default-features = false }
+microsandbox-agent-client = { version = "=0.8.4-puddle.5", path = "packages/agent-client/rust" }
+microsandbox-control-client = { version = "=0.8.4-puddle.5", path = "packages/control-client/rust" }
+microsandbox-protocol-client = { version = "=0.8.4-puddle.5", path = "packages/protocol-client/rust" }
+microsandbox-db = { version = "=0.8.4-puddle.5", path = "crates/db" }
+microsandbox-filesystem = { version = "=0.8.4-puddle.5", path = "crates/filesystem", default-features = false }
+microsandbox-image = { version = "=0.8.4-puddle.5", path = "crates/image" }
+microsandbox-metrics = { version = "=0.8.4-puddle.5", path = "crates/metrics" }
+microsandbox-types-macros = { version = "=0.8.4-puddle.5", path = "packages/microsandbox-types/macros" }
+microsandbox-types = { version = "=0.8.4-puddle.5", path = "packages/microsandbox-types/rust" }
+microsandbox-migration = { version = "=0.8.4-puddle.5", path = "crates/migration" }
+microsandbox-network = { version = "=0.8.4-puddle.5", path = "crates/network", default-features = false }
+microsandbox-protocol = { version = "=0.8.4-puddle.5", path = "crates/protocol" }
+microsandbox-runtime = { version = "=0.8.4-puddle.5", path = "crates/runtime", default-features = false }
+microsandbox-utils = { version = "=0.8.4-puddle.5", path = "crates/utils" }
+microsandbox-vsock = { version = "=0.8.4-puddle.5", path = "crates/vsock" }
 # Keep runtime APIs and shared metrics types on the same published release.
 msb_krun = "=0.1.46"
 msb_krun_utils = "=0.1.46"
@@ -230,13 +230,13 @@ russh-sftp = "2.3.0"
 # publishing dependent crates: workspace patches do not propagate to consumers.
 #
 # puddle fork: patched dependencies.
-# libkrun: PuddleHQ/libkrun tag msb_krun-v0.1.46-puddle.1 = superradcompany/libkrun 77cad8a1 (the rev
+# libkrun: PuddleHQ/libkrun tag msb_krun-v0.1.46-puddle.2 = superradcompany/libkrun 77cad8a1 (the rev
 #   upstream v0.8.4 pins) plus the puddle libkrun fixes.
 # russh: PuddleHQ/russh tag v0.65.4-puddle.1 = russh 0.65.4 plus the puddle russh fix.
 # imago: PuddleHQ/imago tag v0.1.7-puddle.1 = msb-imago 0.1.7 plus the puddle fdatasync fix.
 # One tag per base version (a tag names one commit and is never moved), so older fork tags stay buildable.
 [patch.crates-io]
-msb_krun = { git = "https://github.com/PuddleHQ/libkrun", tag = "msb_krun-v0.1.46-puddle.1" }
-msb_krun_utils = { git = "https://github.com/PuddleHQ/libkrun", tag = "msb_krun-v0.1.46-puddle.1" }
+msb_krun = { git = "https://github.com/PuddleHQ/libkrun", tag = "msb_krun-v0.1.46-puddle.2" }
+msb_krun_utils = { git = "https://github.com/PuddleHQ/libkrun", tag = "msb_krun-v0.1.46-puddle.2" }
 russh = { git = "https://github.com/PuddleHQ/russh", tag = "v0.65.4-puddle.1" }
 msb-imago = { git = "https://github.com/PuddleHQ/imago", tag = "v0.1.7-puddle.1" }

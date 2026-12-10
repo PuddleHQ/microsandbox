@@ -158,6 +158,17 @@ impl SandboxRecord {
 //--------------------------------------------------------------------------------------------------
 
 /// Overlay resident suspension on database lifecycle without persisting a stale pause on crash.
+/// How long `get`/`list` wait for a runtime's pause state before reporting the catalog status.
+#[cfg(not(test))]
+const PAUSE_OBSERVATION_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Unit-test fixtures always answer, or refuse the connection at once (no unit test reaches the
+/// bound on an idle host). A parallel suite on a loaded host can take longer than 250 ms to
+/// open the session and get the answer, and the timeout then changes what the test observes, so
+/// tests wait for the answer itself.
+#[cfg(test)]
+const PAUSE_OBSERVATION_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(crate) async fn projected_status(
     local: &LocalContext,
     name: &str,
@@ -177,7 +188,7 @@ pub(crate) async fn projected_status(
             .await
             .map_err(MicrosandboxError::ControlClient)
     };
-    match tokio::time::timeout(std::time::Duration::from_millis(250), request).await {
+    match tokio::time::timeout(PAUSE_OBSERVATION_BOUND, request).await {
         Ok(Ok(state)) if state.paused || state.recovery_required => super::SandboxStatus::Paused,
         _ => status,
     }

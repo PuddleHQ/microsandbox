@@ -203,6 +203,39 @@ pub fn unlock(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Releases whatever lock the descriptor holds, then closes it.
+///
+/// A Unix `flock` belongs to the open file description, which a child forked by another
+/// thread shares until it execs. Closing only this descriptor would keep the lock held
+/// for that window, so a retry right after the close could find it busy. Windows does not
+/// let children inherit these handles, and closing a handle releases its locks.
+pub fn release(file: File) {
+    #[cfg(unix)]
+    unsafe {
+        libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+    }
+    drop(file);
+}
+
+/// A lock this process holds on an open lock file, released with [`release`] on drop.
+#[derive(Debug)]
+pub struct HeldLock(Option<File>);
+
+impl HeldLock {
+    /// Takes ownership of a file whose lock this process already holds.
+    pub fn new(file: File) -> Self {
+        Self(Some(file))
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            release(file);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn lock_exclusive_inner(file: &File, nonblocking: bool) -> io::Result<bool> {
     let operation = if nonblocking {
@@ -311,5 +344,77 @@ mod tests {
         assert!(!try_lock_exclusive(&writer).unwrap());
         unlock(&second_reader).unwrap();
         assert!(try_lock_exclusive(&writer).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_frees_a_lock_that_a_forked_child_still_shares() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease.lock");
+
+        let closed = open_lock_file(&path).unwrap();
+        assert!(try_lock_exclusive(&closed).unwrap());
+        let child = fork_with_delayed_exec();
+        drop(closed);
+        assert!(
+            !try_lock_exclusive(&open_lock_file(&path).unwrap()).unwrap(),
+            "the forked child shares the lock until it execs"
+        );
+        child.join().unwrap();
+
+        let released = open_lock_file(&path).unwrap();
+        assert!(try_lock_exclusive(&released).unwrap());
+        let child = fork_with_delayed_exec();
+        release(released);
+        assert!(try_lock_exclusive(&open_lock_file(&path).unwrap()).unwrap());
+        child.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_held_lock_frees_it_while_a_forked_child_still_shares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transition.lock");
+
+        let file = open_lock_file(&path).unwrap();
+        assert!(try_lock_exclusive(&file).unwrap());
+        let held = HeldLock::new(file);
+        let child = fork_with_delayed_exec();
+        drop(held);
+        assert!(try_lock_exclusive(&open_lock_file(&path).unwrap()).unwrap());
+        child.join().unwrap();
+    }
+
+    /// Forks a child that keeps every inherited descriptor for a while before it execs,
+    /// as any process spawn from another thread does on a loaded machine. Returns once
+    /// the child exists.
+    #[cfg(unix)]
+    fn fork_with_delayed_exec() -> std::thread::JoinHandle<()> {
+        use std::os::unix::process::CommandExt;
+
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let [read_fd, write_fd] = fds;
+        let spawner = std::thread::spawn(move || {
+            let mut command = std::process::Command::new("true");
+            unsafe {
+                command.pre_exec(move || {
+                    libc::write(write_fd, [1u8].as_ptr().cast(), 1);
+                    libc::usleep(500_000);
+                    Ok(())
+                });
+            }
+            assert!(command.status().unwrap().success());
+        });
+        let mut forked = 0u8;
+        assert_eq!(
+            unsafe { libc::read(read_fd, (&raw mut forked).cast(), 1) },
+            1
+        );
+        unsafe {
+            libc::close(read_fd);
+            libc::close(write_fd);
+        }
+        spawner
     }
 }

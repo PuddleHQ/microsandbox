@@ -2336,12 +2336,15 @@ mod tests {
             .unwrap();
         assert_eq!(run.status, run_entity::RunStatus::Terminated);
         assert!(run.terminated_at.is_some());
-        let guard = microsandbox_runtime::ipc::try_acquire_lifecycle_guard(
+        backend.finish_stopped_memory_cleanup().await;
+        // A concurrent child can briefly inherit the lock descriptor before exec.
+        let guard = crate::runtime::acquire_sandbox_lifecycle_guard(
             &backend.config().run_dir(),
             "kill-start",
+            Duration::from_secs(5),
         )
-        .unwrap()
-        .unwrap();
+        .await
+        .expect("acquire lifecycle lock to read retained configuration after kill");
         let selected = microsandbox_runtime::retention::select_stopped_configuration(
             pools.write(),
             &directory,
@@ -2489,7 +2492,8 @@ mod tests {
             loop {
                 let mut line = String::new();
                 assert_ne!(output.read_line(&mut line).unwrap(), 0);
-                if line.trim() == expected {
+                // A serial libtest run prints "test <name> ... " before the first line.
+                if line.trim().ends_with(expected) {
                     break;
                 }
             }
