@@ -2489,7 +2489,8 @@ mod tests {
             loop {
                 let mut line = String::new();
                 assert_ne!(output.read_line(&mut line).unwrap(), 0);
-                if line.trim() == expected {
+                // A serial libtest run prints "test <name> ... " before the first line.
+                if line.trim().ends_with(expected) {
                     break;
                 }
             }
