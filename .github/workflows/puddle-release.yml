@@ -110,6 +110,9 @@ jobs:
           fetch-depth: 0
           filter: tree:0
 
+      - name: Self-test publish-release.sh (fake gh, no release touched)
+        run: bash .github/puddle/test-publish-release.sh
+
       - name: Resolve tags
         id: tags
         env:
