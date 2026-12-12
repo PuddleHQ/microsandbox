@@ -706,4 +706,129 @@ mod tests {
         assert_eq!(&response, b"host");
         host.join().unwrap();
     }
+
+    /// A reply the pipe server writes must reach the guest as soon as it is in
+    /// the pipe: the guest's round trip is the server's delay plus under 2 ms,
+    /// not a whole number of worker poll periods.
+    #[test]
+    fn host_reply_reaches_the_guest_within_2_ms_of_the_server_delay() {
+        const ROUNDS: usize = 21;
+
+        for delay in [0, 3, 12].map(Duration::from_millis) {
+            let name = format!(
+                r"\\.\pipe\msb-vsock-latency-test-{}-{}",
+                std::process::id(),
+                delay.as_millis()
+            );
+            let wide = wide_null(OsStr::new(&name));
+            let server = unsafe {
+                CreateNamedPipeW(
+                    wide.as_ptr(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    1,
+                    4096,
+                    4096,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_ne!(server, INVALID_HANDLE_VALUE);
+            let server = PipeHandle(server);
+            // Echo each one-byte request after `delay`. The server spins
+            // instead of sleeping: a Windows sleep can end on the next 15.6 ms
+            // timer tick, which would hide the backend's own latency.
+            let host = std::thread::spawn(move || {
+                let connected = unsafe { ConnectNamedPipe(server.raw(), std::ptr::null_mut()) };
+                if connected == 0 {
+                    assert_eq!(
+                        io::Error::last_os_error().raw_os_error(),
+                        Some(ERROR_PIPE_CONNECTED as i32)
+                    );
+                }
+                for _ in 0..ROUNDS {
+                    let mut request = [0_u8; 1];
+                    let mut read = 0;
+                    let ok = unsafe {
+                        ReadFile(
+                            server.raw(),
+                            request.as_mut_ptr(),
+                            1,
+                            &mut read,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    assert!(ok != 0 && read == 1, "pipe server read failed");
+
+                    let received = Instant::now();
+                    while received.elapsed() < delay {
+                        std::hint::spin_loop();
+                    }
+
+                    let mut written = 0;
+                    let ok = unsafe {
+                        WriteFile(
+                            server.raw(),
+                            request.as_ptr(),
+                            1,
+                            &mut written,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    assert!(ok != 0 && written == 1, "pipe server write failed");
+                }
+            });
+
+            let service = WindowsNamedPipePortBackend::new(&name).unwrap();
+            let endpoint = service
+                .connect(
+                    VsockConnectRequest {
+                        guest_cid: 3,
+                        guest_port: 4002,
+                        host_port: 5000,
+                    },
+                    VsockNotifier::new().unwrap(),
+                )
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while endpoint.connect_state().unwrap() != VsockConnectState::Connected {
+                assert!(Instant::now() < deadline, "named-pipe connect timed out");
+                std::thread::yield_now();
+            }
+
+            let mut round_trips = Vec::with_capacity(ROUNDS);
+            for round in 0..ROUNDS {
+                let request = [round as u8];
+                let sent = Instant::now();
+                assert_eq!(endpoint.write(&request).unwrap(), 1);
+                let mut reply = [0_u8; 1];
+                loop {
+                    match endpoint.read(&mut reply) {
+                        Ok(1) => break,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            assert!(
+                                sent.elapsed() < Duration::from_secs(2),
+                                "named-pipe reply timed out"
+                            );
+                            std::hint::spin_loop();
+                        }
+                        result => panic!("unexpected named-pipe read result: {result:?}"),
+                    }
+                }
+                round_trips.push(sent.elapsed());
+                assert_eq!(reply, request);
+            }
+            host.join().unwrap();
+
+            // The median keeps one descheduled round on a busy machine from
+            // failing the test; a poll would move every round.
+            round_trips.sort();
+            let median = round_trips[ROUNDS / 2];
+            assert!(
+                median >= delay && median < delay + Duration::from_millis(2),
+                "server delay {delay:?}: median guest round trip {median:?} is not the delay \
+                 plus under 2 ms (all rounds, sorted: {round_trips:?})"
+            );
+        }
+    }
 }
