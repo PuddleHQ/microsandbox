@@ -1055,7 +1055,9 @@ mod hostile_tests {
     use std::sync::mpsc;
     use std::thread::JoinHandle;
 
-    use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED};
+    use windows_sys::Win32::Foundation::{
+        ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_OVERLAPPED, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
     };
