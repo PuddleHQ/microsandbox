@@ -608,11 +608,13 @@ jobs:
             . -> target
             libkrun -> target
 
-      # vsock tail-loss fix (msb half): its tests only run on Windows.
+      # vsock tail-loss fix and the event-driven named-pipe backend (msb half): their tests only run
+      # on Windows. One test thread: the hostile tests compare the process handle count before and
+      # after 600 streams, which other tests' pipes in the same process would disturb.
       - name: microsandbox-vsock tests
         shell: pwsh
         run: |
-          cargo test --locked -p microsandbox-vsock
+          cargo test --locked -p microsandbox-vsock -- --test-threads 1
           if ($LASTEXITCODE -ne 0) { throw "microsandbox-vsock tests failed" }
 
       # Share names (F8): a guest cannot reach a device, a trailing-dot name or a short-name alias.
