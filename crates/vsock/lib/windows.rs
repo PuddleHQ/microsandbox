@@ -1505,6 +1505,86 @@ mod hostile_tests {
         }
     }
 
+    /// 64 streams each do 300 one-byte round trips at once against an echo
+    /// server: no round may stall. A lost wake-up hangs a stream for good
+    /// now that the worker waits without a timeout.
+    #[test]
+    fn ping_pong_on_64_streams_never_stalls() {
+        const STREAMS: usize = 64;
+        const ROUNDS: usize = 300;
+        let name = pipe_name("ping-pong");
+        let hosts: Vec<_> = (0..STREAMS)
+            .map(|_| {
+                let server = Server::create(&name);
+                std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn(move || {
+                        server.accept();
+                        let mut buf = [0_u8; 1];
+                        loop {
+                            match server.read(&mut buf) {
+                                Ok(1) => assert_eq!(server.write(&buf).unwrap(), 1),
+                                Ok(_) => {}
+                                Err(error) => return error.raw_os_error(),
+                            }
+                        }
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let service = WindowsNamedPipePortBackend::new(&name).unwrap();
+        let endpoints: Vec<_> = (0..STREAMS)
+            .map(|i| connect(&service, 20_000 + i as u32))
+            .collect();
+
+        let mut round = vec![0_usize; STREAMS];
+        let mut sent_at = vec![None::<Instant>; STREAMS];
+        let mut slowest = Duration::ZERO;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut buf = [0_u8; 4];
+        while round.iter().any(|&done| done < ROUNDS) {
+            assert!(Instant::now() < deadline, "rounds done: {round:?}");
+            for (i, endpoint) in endpoints.iter().enumerate() {
+                if round[i] == ROUNDS {
+                    continue;
+                }
+                let byte = (round[i] as u8) ^ (i as u8);
+                match sent_at[i] {
+                    None => {
+                        assert_eq!(endpoint.write(&[byte]).unwrap(), 1);
+                        sent_at[i] = Some(Instant::now());
+                    }
+                    Some(sent) => match endpoint.read(&mut buf) {
+                        Ok(1) => {
+                            assert_eq!(buf[0], byte, "stream {i} round {}", round[i]);
+                            slowest = slowest.max(sent.elapsed());
+                            sent_at[i] = None;
+                            round[i] += 1;
+                        }
+                        Ok(read) => panic!("stream {i}: read {read} bytes, expected 1"),
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            let waited = sent.elapsed();
+                            assert!(
+                                waited < Duration::from_secs(2),
+                                "stream {i} round {} stalled for {waited:?}",
+                                round[i]
+                            );
+                        }
+                        Err(error) => panic!("stream {i}: {error}"),
+                    },
+                }
+            }
+            std::thread::yield_now();
+        }
+        println!("ping-pong: {STREAMS} streams x {ROUNDS} rounds, slowest round {slowest:?}");
+
+        drop(endpoints);
+        for host in hosts {
+            let error = join_within(host, Duration::from_secs(10), "echo server");
+            assert_eq!(error, Some(ERROR_BROKEN_PIPE as i32));
+        }
+    }
+
     /// A large reply is arriving when the guest closes: the request still
     /// reaches the server in full and the server's write fails at once
     /// instead of blocking forever. Twice: once after the guest saw the
