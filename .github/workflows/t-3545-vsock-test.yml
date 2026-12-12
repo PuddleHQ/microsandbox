@@ -1,0 +1,21 @@
+# Scratch workflow (T-3545, never merged): the microsandbox-vsock tests on windows-2025.
+name: t-3545 vsock tests (scratch)
+on:
+  push:
+    branches: ["t-3545/**"]
+permissions:
+  contents: read
+jobs:
+  vsock:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: microsandbox-vsock tests (3 runs)
+        shell: pwsh
+        run: |
+          foreach ($i in 1..3) {
+            cargo test --locked -p microsandbox-vsock -- --test-threads 1
+            if ($LASTEXITCODE -ne 0) { throw "microsandbox-vsock tests failed (run $i)" }
+          }
