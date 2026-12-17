@@ -52,4 +52,16 @@ pick | fix(image): read and write tar archives with the maintained tar crate | -
 pick | fix(agentd): set USER and LOGNAME for exec next to HOME | - | -
 pick | fix(sdk): probe msb without a console window on Windows | - | -
 pick | feat(sdk): a buffered exec can cap the output it keeps | - | -
+pick | ci(release):* | - | -
+pick | build(deps): age 0.11 -> 0.13, drops curve25519-dalek 4.1.3 (RUSTSEC-2026-0620) | - | -
+pick | fix(sdk): create a new catalog in one transaction | - | -
+pick | fix(sdk): unlock storage leases and creation locks before closing them | - | -
+pick | test(sdk): signal dispatch must not follow its own lifecycle descriptor | - | -
+pick | fix(sdk): never treat this process as the runtime it signals | - | -
+pick | fix(runtime): unlock transition and lineage guards before closing them | - | -
+pick | test(sdk): wait for the pause-state answer in unit tests | - | -
+pick | test(sdk): accept child markers behind a serial libtest test name | - | -
+pick | db: keep catalog connections for the life of the pool | - | -
+pick | fix(vsock): wait on the Windows named pipe instead of polling it | - | -
+pick | test(vsock): hostile cases for the Windows named-pipe backend | - | -
 version | build: version the puddle fork as* | - | -
