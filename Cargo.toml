@@ -245,6 +245,15 @@ russh-sftp = "2.3.0"
 # Temporary native APIs from libkrun PR #173 on top of the 0.1.47 release.
 # Replace these patches with a published version that includes those APIs
 # before publishing dependent crates. Workspace patches do not propagate.
+#
+# puddle fork: patched dependencies.
+# libkrun: PuddleHQ/libkrun branch puddle-0.1.47 = superradcompany/libkrun 39d0e41d (the rev
+#   upstream v0.8.5 pins) plus the puddle libkrun fixes.
+# russh: PuddleHQ/russh tag v0.65.4-puddle.1 = russh 0.65.4 plus the puddle russh fix.
+# imago: PuddleHQ/imago tag v0.1.7-puddle.1 = msb-imago 0.1.7 plus the puddle fdatasync fix.
+# One tag per base version (a tag names one commit and is never moved), so older fork tags stay buildable.
 [patch.crates-io]
-msb_krun = { git = "https://github.com/superradcompany/libkrun", rev = "39d0e41dfead1cecda876799d7a2c4c8fc9cf55a" }
-msb_krun_utils = { git = "https://github.com/superradcompany/libkrun", rev = "39d0e41dfead1cecda876799d7a2c4c8fc9cf55a" }
+msb_krun = { git = "https://github.com/PuddleHQ/libkrun", rev = "67fe67e85e8c6ed7c552cd39add57709e15f8886" }
+msb_krun_utils = { git = "https://github.com/PuddleHQ/libkrun", rev = "67fe67e85e8c6ed7c552cd39add57709e15f8886" }
+russh = { git = "https://github.com/PuddleHQ/russh", tag = "v0.65.4-puddle.1" }
+msb-imago = { git = "https://github.com/PuddleHQ/imago", tag = "v0.1.7-puddle.1" }
