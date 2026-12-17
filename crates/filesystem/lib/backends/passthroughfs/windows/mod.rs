@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::agentd::agentd_bytes;
 use super::DEFAULT_MAX_OPEN_HANDLES;
+use crate::agentd::agentd_bytes;
 use crate::{
     AddDirEntry, AddDirEntryPlus, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions,
     GetxattrReply, ListxattrReply, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
@@ -261,15 +261,22 @@ impl PassthroughFs {
 //--------------------------------------------------------------------------------------------------
 
 fn validate_component(name: &CStr) -> io::Result<&str> {
+    let component = validate_guest_component(name)?;
+    if component.contains(':') || win32_name_refused(component) {
+        return Err(linux_error(LINUX_EPERM));
+    }
+
+    Ok(component)
+}
+
+fn validate_guest_component(name: &CStr) -> io::Result<&str> {
     let component = name.to_str().map_err(|_| linux_error(LINUX_EINVAL))?;
     if component.is_empty()
         || component == "."
         || component == ".."
         || component.contains('/')
         || component.contains('\\')
-        || component.contains(':')
         || is_reserved_name(component)
-        || win32_name_refused(component)
     {
         return Err(linux_error(LINUX_EPERM));
     }

@@ -295,7 +295,11 @@ mod tests {
         let path = staging.path().join("old.msb");
         std::fs::write(&path, include_bytes!("testdata/age-0.11.5.age")).unwrap();
         let identity_path = staging.path().join("old.identity");
-        std::fs::write(&identity_path, include_bytes!("testdata/age-0.11.5.identity")).unwrap();
+        std::fs::write(
+            &identity_path,
+            include_bytes!("testdata/age-0.11.5.identity"),
+        )
+        .unwrap();
         let keys = read_identities(&identity_path).unwrap();
         let mut actual = Vec::new();
         decrypt(&path, &keys, staging.path())

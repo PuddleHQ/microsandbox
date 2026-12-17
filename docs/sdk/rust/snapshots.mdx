@@ -478,7 +478,7 @@ println!("{} from {}", h.digest(), h.image_ref());
 
 </Accordion>
 
-Look up a lightweight [`Checkpoint`](#snapshot) by group head, `group:member`, stable snapshot ID, descriptor digest, or artifact path. Global IDs and digests must resolve unambiguously.
+Look up a lightweight [`Checkpoint`](#checkpoint) by group head, `group:member`, stable snapshot ID, descriptor digest, or artifact path. Global IDs and digests must resolve unambiguously.
 
 <p className="msb-label">Parameters</p>
 
@@ -493,7 +493,7 @@ Look up a lightweight [`Checkpoint`](#snapshot) by group head, `group:member`, s
 
 <div className="msb-params">
   <div className="msb-param">
-    <div className="msb-param-key"><a className="msb-type" href="#snapshot">Checkpoint</a></div>
+    <div className="msb-param-key"><a className="msb-type" href="#checkpoint">Checkpoint</a></div>
     <div className="msb-param-desc">Handle backed by the matching index row.</div>
   </div>
 </div>
@@ -522,7 +522,7 @@ included automatically.
 
 <div className="msb-params">
   <div className="msb-param">
-    <div className="msb-param-key"><a className="msb-type" href="#snapshot">Vec&lt;Checkpoint&gt;</a></div>
+    <div className="msb-param-key"><a className="msb-type" href="#checkpoint">Vec&lt;Checkpoint&gt;</a></div>
     <div className="msb-param-desc">Indexed snapshot resources, ordered by creation time descending.</div>
   </div>
 </div>
@@ -637,7 +637,7 @@ async fn reindex_default() -> MicrosandboxResult<usize>
 ```
 
 Rebuild the local snapshot index from the configured default snapshot
-directory. This is equivalent to [`reindex()`](#snapshotreindex) with the
+directory. This is equivalent to [`reindex()`](#checkpointreindex) with the
 local backend's configured store and returns `MicrosandboxError::Unsupported`
 on backends without a rebuildable artifact index.
 
@@ -725,7 +725,7 @@ Unpack a snapshot archive (`.msb` or `.tar`, detected from magic bytes) into the
 
 <div className="msb-params">
   <div className="msb-param">
-    <div className="msb-param-key"><a className="msb-type" href="#snapshot">Checkpoint</a></div>
+    <div className="msb-param-key"><a className="msb-type" href="#checkpoint">Checkpoint</a></div>
     <div className="msb-param-desc">Handle for the archive-declared head snapshot, which may differ from the receiving group's selected head.</div>
   </div>
 </div>
@@ -1313,7 +1313,7 @@ Materialize the [`SnapshotConfig`](#snapshotconfig) without creating the snapsho
 async fn create(self) -> MicrosandboxResult<Checkpoint>
 ```
 
-Build and execute the snapshot in one step. Equivalent to [`Checkpoint::create(self.build()?)`](#snapshotcreate).
+Build and execute the snapshot in one step. Equivalent to [`Checkpoint::create(self.build()?)`](#checkpointcreate).
 
 <p className="msb-label">Returns</p>
 
@@ -1723,6 +1723,48 @@ Validate supplied filesystem mappings: strict (default) or relaxed. Does not gra
 
 
 Omitted controls retain destination defaults. Durations are whole seconds. Network policy accepts `NetworkPolicy`. Use `|v| v.captured()` for a private captured volume.
+
+</Accordion>
+
+#### <span className="msb-recv">restore.</span><span className="msb-hn">network()</span>
+
+```rust
+fn network(
+    self,
+    configure: impl FnOnce(RestoreNetworkBuilder) -> RestoreNetworkBuilder,
+) -> Self
+```
+
+Set destination network overrides in one scope. `RestoreNetworkBuilder` exposes only the settings a restore can change:
+
+```rust
+fn policy(self, policy: NetworkPolicy) -> Self
+fn max_tcp_connections(self, limit: usize) -> Self
+fn max_udp_connections(self, limit: usize) -> Self
+fn dns_rebind_protection(self, enabled: bool) -> Self
+```
+
+`network_policy()`, `max_tcp_connections()` and `max_udp_connections()` on `RestoreBuilder` set the same values.
+
+The DNS rebind protection override is available for local restores. A DNS-only override preserves the firewall policy recorded by a portable disk snapshot.
+
+<Accordion title="Example">
+
+```rust
+use microsandbox::{NetworkPolicy, NetworkProfile, Sandbox};
+
+let child = Sandbox::restore("api:baseline")
+    .name("api-restored")
+    .network(|n| {
+        n.policy(NetworkPolicy::from_profiles([
+            NetworkProfile::Public,
+            NetworkProfile::Private,
+        ]))
+        .dns_rebind_protection(false)
+    })
+    .restore()
+    .await?;
+```
 
 </Accordion>
 
