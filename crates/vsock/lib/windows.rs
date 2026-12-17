@@ -1848,4 +1848,99 @@ mod hostile_tests {
         let uploaded = join_within(host_reader, Duration::from_secs(10), "pipe server reader");
         assert!(uploaded == up, "guest-to-host bytes differ");
     }
+
+    /// The server answers early and closes while the guest is still sending
+    /// a large body (a 413, an auth refusal): the guest still reads the whole
+    /// reply, then end of stream. Its own writes fail with a broken pipe.
+    #[test]
+    fn an_early_host_reply_that_closes_during_an_upload_reaches_the_guest() {
+        const REPLY: &[u8] = b"HTTP/1.1 413 Payload Too Large\r\ncontent-length: 0\r\n\r\n";
+        let name = pipe_name("early-reply");
+        let server = Server::create(&name);
+        let host = std::thread::spawn(move || {
+            server.accept();
+            server.read_exact(1024);
+            server.write_all(REPLY);
+            assert_ne!(unsafe { FlushFileBuffers(server.0) }, 0);
+            drop(server);
+        });
+        let service = WindowsNamedPipePortBackend::new(&name).unwrap();
+        let endpoint = connect(&service, 4109);
+
+        let upload = pattern(5, 10 * 1024 * 1024);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut sent = 0;
+        while sent < upload.len() {
+            assert!(Instant::now() < deadline, "upload stalled at {sent}");
+            match endpoint.write(&upload[sent..]) {
+                Ok(written) => sent += written,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::yield_now()
+                }
+                Err(_) => break,
+            }
+        }
+        join_within(host, Duration::from_secs(5), "pipe server");
+
+        let reply = guest_read_exact(&*endpoint, REPLY.len(), Duration::from_secs(5));
+        assert_eq!(reply, REPLY);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut buf = [0_u8; 8];
+        loop {
+            match endpoint.read(&mut buf) {
+                Ok(0) => break,
+                Ok(read) => panic!("{read} bytes after the reply"),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "no end of stream after the reply");
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("guest read after the reply: {error}"),
+            }
+        }
+    }
+
+    /// After a read shutdown the worker still notices the server closing, so
+    /// the guest's next write fails without a failed write telling it first.
+    #[test]
+    fn a_host_close_after_a_read_shutdown_is_noticed_without_a_guest_write() {
+        let name = pipe_name("close-after-read-shutdown");
+        let server = Server::create(&name);
+        let (close_tx, close_rx) = mpsc::channel::<()>();
+        let host = std::thread::spawn(move || {
+            server.accept();
+            close_rx.recv().unwrap();
+            drop(server);
+        });
+        let service = WindowsNamedPipePortBackend::new(&name).unwrap();
+        let endpoint = connect(&service, 4110);
+
+        endpoint.shutdown(VsockShutdown::Read).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        close_tx.send(()).unwrap();
+        join_within(host, Duration::from_secs(5), "pipe server");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            endpoint.write(b"x").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    /// A zero-length guest write succeeds with a count of 0.
+    #[test]
+    fn a_zero_length_guest_write_is_not_would_block() {
+        let name = pipe_name("zero-write");
+        let server = Server::create(&name);
+        let host = std::thread::spawn(move || {
+            server.accept();
+            server.read_until_closed()
+        });
+        let service = WindowsNamedPipePortBackend::new(&name).unwrap();
+        let endpoint = connect(&service, 4111);
+
+        assert_eq!(endpoint.write(&[]).unwrap(), 0);
+        endpoint.shutdown(VsockShutdown::Both).unwrap();
+        drop(endpoint);
+        let (received, _) = join_within(host, Duration::from_secs(5), "pipe server");
+        assert!(received.is_empty());
+    }
 }
