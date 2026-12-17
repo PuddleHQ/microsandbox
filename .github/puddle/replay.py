@@ -298,15 +298,38 @@ def krun_version_at(path, rev):
     return m.group(1)
 
 
+def libkrun_pin(path, cur_toml):
+    """(name, tip) of the libkrun fork pin in the old stack's Cargo.toml, or None when it pins none.
+
+    A branch or tag pin names itself. A rev pin (v0.8.5-puddle.1 pins libkrun by commit) is named by
+    the msb_krun-v* tag on that commit, which the regenerated [patch.crates-io] then pins; a rev no
+    such tag names stops the replay, because the deps commit writes tag pins only."""
+    pin = re.search(rf'git = "https://github.com/{OLD_OWNERS}/libkrun", (branch|tag|rev) = "([^"]+)"', cur_toml)
+    if not pin:
+        return None
+    kind, ref = pin.groups()
+    if kind == "tag":
+        return ref, out(path, "rev-parse", f"refs/tags/{ref}^{{commit}}")
+    if kind == "branch":
+        return ref, out(path, "rev-parse", f"origin/{ref}")
+    tip = out(path, "rev-parse", f"{ref}^{{commit}}")
+    tags = out(path, "tag", "--points-at", tip, "--list", "msb_krun-v*").split()
+    if not tags:
+        raise StackError(f"libkrun: Cargo.toml pins rev {ref[:12]}, and no msb_krun-v* tag names that commit: "
+                         f"tag it (msb_krun-v<version>-puddle.N) on {FORK_OWNER}/libkrun and run again")
+    return sorted(tags)[-1], tip
+
+
 def libkrun_leg(args, cur_toml, new_lock, up_pin):
-    cur_pin = re.search(rf'git = "https://github.com/{OLD_OWNERS}/libkrun", (branch|tag) = "([^"]+)"', cur_toml)
-    if not cur_pin:
+    if not re.search(rf'git = "https://github.com/{OLD_OWNERS}/libkrun", ', cur_toml):
         return None, {"leg": "libkrun", "state": "not wired"}
-    cur_kind, cur_branch = cur_pin.groups()
     path = Path(args.work) / "libkrun"
     ensure_clone(path, LIBKRUN_URL, LIBKRUN_UPSTREAM)
     git(path, "fetch", "-q", "upstream", LIBKRUN_UPSTREAM_BRANCH)
-    cur_tip = out(path, "rev-parse", f"refs/tags/{cur_branch}^{{commit}}" if cur_kind == "tag" else f"origin/{cur_branch}")
+    pin = libkrun_pin(path, cur_toml)
+    if not pin:
+        return None, {"leg": "libkrun", "state": "not wired"}
+    cur_branch, cur_tip = pin
     cur_base = out(path, "merge-base", cur_tip, f"upstream/{LIBKRUN_UPSTREAM_BRANCH}")
     cur_ver = krun_version_at(path, cur_base)
     commits = out(path, "rev-list", "--reverse", "--no-merges", f"{cur_base}..{cur_tip}").splitlines()
@@ -678,8 +701,10 @@ def restack(args, repo, work, gitconfig, report):
     path = Path(args.work) / "libkrun"
     ensure_clone(path, LIBKRUN_URL, LIBKRUN_UPSTREAM)
     enable_rerere(path, args.rr_cache and Path(args.rr_cache) / "libkrun")
-    cur_pin = re.search(rf'git = "https://github.com/{OLD_OWNERS}/libkrun", (branch|tag) = "([^"]+)"', cur_toml)
-    cur_tip = out(path, "rev-parse", f"refs/tags/{cur_pin.group(2)}^{{commit}}")
+    pin = libkrun_pin(path, cur_toml)
+    if not pin:
+        raise StackError("libkrun: the old stack's Cargo.toml pins no libkrun fork, so there is nothing to restack")
+    cur_tip = pin[1]
     git(path, "fetch", "-q", "upstream", LIBKRUN_UPSTREAM_BRANCH)
     cur_base = out(path, "merge-base", cur_tip, f"upstream/{LIBKRUN_UPSTREAM_BRANCH}")
     k_expected = out(path, "rev-list", "--reverse", "--no-merges", f"{cur_base}..{cur_tip}").split()
