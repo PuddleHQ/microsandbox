@@ -13,7 +13,7 @@ use msb_krun::backends::vsock::{
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_MORE_DATA,
-    ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_FAILED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -175,6 +175,18 @@ impl SharedState {
         state.connection = ConnectionState::Failed(StoredError::capture(error));
         state.read_shutdown = true;
         state.write_shutdown = true;
+        drop(state);
+        let _ = self.notifier.notify();
+    }
+
+    /// The pipe server closed its end while the guest still had bytes to send.
+    /// What the server sent before it closed is still readable, so the guest
+    /// keeps the read side: it only loses the write side.
+    fn break_write(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.write_shutdown = true;
+        state.outgoing.clear();
+        state.writing = false;
         drop(state);
         let _ = self.notifier.notify();
     }
@@ -355,7 +367,9 @@ impl PipeWorker {
                         start_write = true;
                     }
                 }
-                let read_len = if state.read_shutdown || self.read.pending {
+                // A read stays pending after a read shutdown too, so the worker
+                // notices the server closing; the bytes it takes are dropped.
+                let read_len = if self.read.pending {
                     0
                 } else {
                     MAX_BUFFERED_BYTES
@@ -366,8 +380,11 @@ impl PipeWorker {
             };
 
             if start_write && let Err(error) = self.write.start_write(self.pipe.raw()) {
-                self.shared.fail(error);
-                return;
+                if !is_closed_pipe(&error) {
+                    self.shared.fail(error);
+                    return;
+                }
+                self.shared.break_write();
             }
             if read_len > 0
                 && let Err(error) = self.read.start_read(self.pipe.raw(), read_len)
@@ -379,25 +396,6 @@ impl PipeWorker {
             if let Err(error) = self.wait() {
                 self.shared.fail(error);
                 return;
-            }
-
-            match self.write.finish(self.pipe.raw()) {
-                Ok(None) => {}
-                Ok(Some(written)) => {
-                    if written != self.write.buffer.len() {
-                        self.shared.fail(io::Error::new(
-                            io::ErrorKind::WriteZero,
-                            "Windows named pipe accepted only part of a stream write",
-                        ));
-                        return;
-                    }
-                    self.shared.state.lock().unwrap().writing = false;
-                    let _ = self.shared.notifier.notify();
-                }
-                Err(error) => {
-                    self.shared.fail(error);
-                    return;
-                }
             }
 
             match self.read.finish(self.pipe.raw()) {
@@ -413,6 +411,29 @@ impl PipeWorker {
                 }
                 Err(error) => {
                     self.end_on_read_error(error);
+                    return;
+                }
+            }
+
+            // The read result goes first: a reply the server wrote before it
+            // closed must reach the guest even when the write failed in the
+            // same pass.
+            match self.write.finish(self.pipe.raw()) {
+                Ok(None) => {}
+                Ok(Some(written)) => {
+                    if written != self.write.buffer.len() {
+                        self.shared.fail(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "Windows named pipe accepted only part of a stream write",
+                        ));
+                        return;
+                    }
+                    self.shared.state.lock().unwrap().writing = false;
+                    let _ = self.shared.notifier.notify();
+                }
+                Err(error) if is_closed_pipe(&error) => self.shared.break_write(),
+                Err(error) => {
+                    self.shared.fail(error);
                     return;
                 }
             }
@@ -440,13 +461,10 @@ impl PipeWorker {
     /// The pipe server closing its end is the end of the stream; any other
     /// read error fails it.
     fn end_on_read_error(&self, error: io::Error) {
-        match error.raw_os_error() {
-            Some(code)
-                if code == ERROR_BROKEN_PIPE as i32 || code == ERROR_PIPE_NOT_CONNECTED as i32 =>
-            {
-                self.shared.close()
-            }
-            _ => self.shared.fail(error),
+        if is_closed_pipe(&error) {
+            self.shared.close()
+        } else {
+            self.shared.fail(error)
         }
     }
 }
@@ -501,10 +519,10 @@ impl VsockStreamBackend for WindowsNamedPipeBackend {
 
     fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let mut state = self.shared.state.lock().unwrap();
-        if let ConnectionState::Failed(error) = &state.connection {
-            return Err(error.to_io_error());
-        }
         if state.incoming.is_empty() {
+            if let ConnectionState::Failed(error) = &state.connection {
+                return Err(error.to_io_error());
+            }
             return if state.read_shutdown {
                 Ok(0)
             } else {
@@ -512,12 +530,17 @@ impl VsockStreamBackend for WindowsNamedPipeBackend {
             };
         }
 
+        let was_full = state.incoming.len() >= MAX_BUFFERED_BYTES;
         let count = buf.len().min(state.incoming.len());
         for slot in &mut buf[..count] {
             *slot = state.incoming.pop_front().unwrap();
         }
         drop(state);
-        self.shared.wake_worker.set();
+        // The worker keeps a read pending while there is room; only a full
+        // buffer leaves it without one.
+        if was_full {
+            self.shared.wake_worker.set();
+        }
         Ok(count)
     }
 
@@ -533,6 +556,9 @@ impl VsockStreamBackend for WindowsNamedPipeBackend {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
 
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let count = buf
             .len()
             .min(MAX_BUFFERED_BYTES.saturating_sub(state.outgoing.len()));
@@ -577,9 +603,10 @@ impl Drop for WindowsNamedPipeBackend {
             }
             drain
         };
-        // A terminating worker wakes, cancels its own pending pipe I/O and
-        // exits, so dropping a guest connection cannot strand a thread outside
-        // the peer limit even when the pipe server stopped reading.
+        // A terminating worker wakes, cancels its pending pipe I/O and exits.
+        // Without a drain this drop does not wait for it: the peer lease goes
+        // with `self` at once and the thread is detached, so it can briefly
+        // outlive the lease while the cancel completes.
         self.shared.wake_worker.set();
         let Some(worker) = self.worker.take() else {
             return;
@@ -639,6 +666,16 @@ impl Drop for PipeWorker {
 //--------------------------------------------------------------------------------------------------
 // Functions
 //--------------------------------------------------------------------------------------------------
+
+/// The pipe server closed its end.
+fn is_closed_pipe(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(code) if code == ERROR_BROKEN_PIPE as i32
+            || code == ERROR_PIPE_NOT_CONNECTED as i32
+            || code == ERROR_NO_DATA as i32
+    )
+}
 
 fn validate_named_pipe_path(path: &Path) -> io::Result<()> {
     let text = path.as_os_str().to_string_lossy();
@@ -1056,7 +1093,7 @@ mod hostile_tests {
     use std::thread::JoinHandle;
 
     use windows_sys::Win32::Foundation::{
-        ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+        ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_OVERLAPPED, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
@@ -1874,9 +1911,7 @@ mod hostile_tests {
             assert!(Instant::now() < deadline, "upload stalled at {sent}");
             match endpoint.write(&upload[sent..]) {
                 Ok(written) => sent += written,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::yield_now()
-                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::yield_now(),
                 Err(_) => break,
             }
         }
@@ -1891,7 +1926,10 @@ mod hostile_tests {
                 Ok(0) => break,
                 Ok(read) => panic!("{read} bytes after the reply"),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "no end of stream after the reply");
+                    assert!(
+                        Instant::now() < deadline,
+                        "no end of stream after the reply"
+                    );
                     std::thread::yield_now();
                 }
                 Err(error) => panic!("guest read after the reply: {error}"),
